@@ -1,35 +1,33 @@
 package com.abolix.gamebooster;
 
+import android.animation.ObjectAnimator;
+import android.animation.ValueAnimator;
 import android.app.Activity;
-import android.app.ActivityManager;
 import android.app.AlertDialog;
 import android.app.Dialog;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
-import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.content.res.ColorStateList;
-import android.graphics.Canvas;
-import android.graphics.Color;
-import android.graphics.Paint;
-import android.graphics.RectF;
-import android.graphics.Typeface;
+import android.graphics.LinearGradient;
+import android.graphics.Shader;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
-import android.os.SystemClock;
 import android.provider.Settings;
 import android.view.Choreographer;
 import android.view.Display;
 import android.view.Gravity;
+import android.view.HapticFeedbackConstants;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.widget.Button;
-import android.widget.CheckBox;
 import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
@@ -42,54 +40,94 @@ import org.json.JSONArray;
 
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
-import java.net.InetSocketAddress;
-import java.net.Socket;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Locale;
 
 public class MainActivity extends Activity {
 
-    static final int BG = 0xFF070B16, CARD = 0xFF111830, BOX = 0xFF0C1226, AC = 0xFF00E5A0,
-            AC2 = 0xFF4D7CFF, TX = 0xFFE8ECF7, MUT = 0xFF8A94B2, BAD = 0xFFFF5D6C, CHIP = 0xFF222C47;
-    static final long MB = 1048576L;
+    static final int AC = Ui.AC, AC2 = Ui.AC2, PINK = Ui.PINK, TX = Ui.TX, MUT = Ui.MUT, BAD = Ui.BAD,
+            WARN = Ui.WARN, CHIP = Ui.CHIP, DARK = Ui.DARK;
+    static final long MB = Booster.MB;
 
     final String[][] CATS = {
-            {"fps", "افزایش FPS"}, {"ping", "پینگ و اینترنت"}, {"ram", "خالی‌کردن رم"},
-            {"cpu", "سبک‌کردن CPU"}, {"bat", "باتری و شبکه"}, {"game", "تنظیمات بازی"}};
+            {"fps", "افزایش FPS"}, {"ping", "پینگ و اینترنت"}, {"ram", "رم"},
+            {"cpu", "CPU"}, {"bat", "باتری"}, {"game", "تنظیمات بازی"}};
 
     final Handler h = new Handler(Looper.getMainLooper());
-    Typeface tf;
     SharedPreferences prefs;
     JSONArray tips = new JSONArray();
-    String cat = "fps";
 
-    LinearLayout listBox, tabsBox;
-    TextView tvFps, tvFpsSub, tvPing, tvPingSub, tvRam, tvRamSub, tvProg, tvMode, tvGame;
-    ProgressBar pb;
+    FrameLayout content;
+    FxView fx;
+    View menuV, boostV, dnsV;
+    LinearLayout menuList;
+    int cur = 0;
+    boolean resumed = false;
+
+    // boost screen
+    TextView tvFps, tvFpsSub, tvPing, tvPingSub, tvRam, tvRamSub, tvTemp, tvTempSub, tvMode, tvGame, tvPower;
     Button btnFps, btnExit;
-
+    LinearLayout guideCard, guideList, guideTabs;
+    String gcat = "fps";
     boolean fpsRun = false, boosting = false, boostMode = false;
     int curFps = 0, frames = 0, sumF = 0, cntF = 0, minF = 999;
     long winStart = 0;
     float hz = 60f;
 
-    // ---------------------------------------------------------------- lifecycle
+    // dns screen
+    TextView tvDnsInfo, tvDnsProg;
+    ProgressBar dnsBar;
+    Button btnScan;
+    LinearLayout dnsOut;
+    boolean scanning = false;
+
+    // ------------------------------------------------------------ lifecycle
     @Override
     protected void onCreate(Bundle b) {
         super.onCreate(b);
+        Ui.init(this);
         prefs = getSharedPreferences("gba", MODE_PRIVATE);
-        try {
-            tf = Typeface.createFromAsset(getAssets(), "Vazirmatn.ttf");
-        } catch (Exception e) {
-            tf = null;
-        }
         loadTips();
-        getWindow().setStatusBarColor(BG);
-        getWindow().setNavigationBarColor(BG);
-        buildUi();
-        refreshRam();
-        h.postDelayed(ramTick, 3000);
+        getWindow().setStatusBarColor(Ui.BG);
+        getWindow().setNavigationBarColor(Ui.BG);
+
+        FrameLayout host = new FrameLayout(this);
+        host.setBackgroundColor(Ui.BG);
+        host.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
+        fx = new FxView(this);
+        host.addView(fx, new FrameLayout.LayoutParams(-1, -1));
+        content = new FrameLayout(this);
+        host.addView(content, new FrameLayout.LayoutParams(-1, -1));
+        setContentView(host);
+
+        buildMenu();
+        buildBoost();
+        buildDns();
+        show(0);
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        resumed = true;
+        fx.setRunning(true);
+        updatePowerStatus();
+        h.removeCallbacks(tick);
+        h.post(tick);
+        h.removeCallbacks(pingTick);
+        h.postDelayed(pingTick, 3000);
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        resumed = false;
+        if (fpsRun) stopFps();
+        fx.setRunning(false);
+        h.removeCallbacks(tick);
+        h.removeCallbacks(pingTick);
     }
 
     @Override
@@ -99,11 +137,32 @@ public class MainActivity extends Activity {
         h.removeCallbacksAndMessages(null);
     }
 
-    final Runnable ramTick = new Runnable() {
+    @Override
+    public void onBackPressed() {
+        if (cur != 0) show(0);
+        else super.onBackPressed();
+    }
+
+    final Runnable tick = new Runnable() {
         @Override
         public void run() {
-            refreshRam();
-            h.postDelayed(this, 3000);
+            refreshStats();
+            h.postDelayed(this, 1000);
+        }
+    };
+
+    final Runnable pingTick = new Runnable() {
+        @Override
+        public void run() {
+            if (boostMode && cur == 1) {
+                new Thread(() -> {
+                    final int v = Booster.pingOne();
+                    runOnUiThread(() -> {
+                        if (v >= 0) tvPing.setText(String.valueOf(v));
+                    });
+                }).start();
+            }
+            h.postDelayed(this, 7000);
         }
     };
 
@@ -121,70 +180,37 @@ public class MainActivity extends Activity {
         }
     }
 
-    // ---------------------------------------------------------------- ui helpers
-    int dp(int v) {
-        return Math.round(v * getResources().getDisplayMetrics().density);
+    // ------------------------------------------------------------ helpers
+    int dp(float v) {
+        return Ui.dp(v);
     }
 
     TextView tv(String s, int size, int color, boolean bold) {
-        TextView t = new TextView(this);
-        t.setText(s);
-        t.setTextSize(size);
-        t.setTextColor(color);
-        if (tf != null) t.setTypeface(tf, bold ? Typeface.BOLD : Typeface.NORMAL);
-        else if (bold) t.setTypeface(null, Typeface.BOLD);
-        return t;
-    }
-
-    GradientDrawable rect(int color, int radiusDp) {
-        GradientDrawable g = new GradientDrawable();
-        g.setColor(color);
-        g.setCornerRadius(dp(radiusDp));
-        return g;
+        return Ui.tv(this, s, size, color, bold);
     }
 
     Button btn(String s, int bg, int fg) {
-        Button b = new Button(this);
-        b.setText(s);
-        b.setTextColor(fg);
-        b.setAllCaps(false);
-        b.setTextSize(13);
-        b.setBackground(rect(bg, 12));
-        if (tf != null) b.setTypeface(tf, Typeface.BOLD);
-        b.setPadding(dp(10), dp(8), dp(10), dp(8));
-        return b;
-    }
-
-    LinearLayout.LayoutParams lpw() {
-        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        p.setMargins(dp(3), dp(3), dp(3), dp(3));
-        return p;
+        return Ui.btn(this, s, bg, fg);
     }
 
     LinearLayout card() {
-        LinearLayout l = new LinearLayout(this);
-        l.setOrientation(LinearLayout.VERTICAL);
-        l.setBackground(rect(CARD, 18));
-        l.setPadding(dp(12), dp(12), dp(12), dp(12));
-        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        p.bottomMargin = dp(12);
-        l.setLayoutParams(p);
-        return l;
+        return Ui.card(this);
     }
 
     LinearLayout row(View... vs) {
-        LinearLayout r = new LinearLayout(this);
-        r.setOrientation(LinearLayout.HORIZONTAL);
-        for (View v : vs) r.addView(v, lpw());
-        return r;
+        return Ui.row(this, vs);
+    }
+
+    LinearLayout vbox() {
+        LinearLayout l = new LinearLayout(this);
+        l.setOrientation(LinearLayout.VERTICAL);
+        return l;
     }
 
     LinearLayout box(TextView big, String label, TextView sub) {
-        LinearLayout l = new LinearLayout(this);
-        l.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout l = vbox();
         l.setGravity(Gravity.CENTER);
-        l.setBackground(rect(BOX, 14));
+        l.setBackground(Ui.rect(Ui.BOX, 16));
         l.setPadding(dp(4), dp(12), dp(4), dp(12));
         big.setGravity(Gravity.CENTER);
         sub.setGravity(Gravity.CENTER);
@@ -194,202 +220,334 @@ public class MainActivity extends Activity {
         return l;
     }
 
-    // ---------------------------------------------------------------- main ui
-    void buildUi() {
+    LinearLayout topBar(String title) {
+        LinearLayout bar = new LinearLayout(this);
+        bar.setOrientation(LinearLayout.HORIZONTAL);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        Button back = btn("⌂ منو", CHIP, TX);
+        back.setOnClickListener(v -> show(0));
+        TextView t = tv(title, 18, TX, true);
+        t.setPadding(dp(12), 0, dp(12), 0);
+        bar.addView(back);
+        bar.addView(t);
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1, -2);
+        p.bottomMargin = dp(10);
+        bar.setLayoutParams(p);
+        return bar;
+    }
+
+    void pulse(View v) {
+        ObjectAnimator a = ObjectAnimator.ofFloat(v, "alpha", 1f, 0.5f);
+        a.setDuration(900);
+        a.setRepeatCount(ValueAnimator.INFINITE);
+        a.setRepeatMode(ValueAnimator.REVERSE);
+        a.start();
+    }
+
+    void sl(long ms) {
+        try {
+            Thread.sleep(ms);
+        } catch (InterruptedException e) {
+            // ignore
+        }
+    }
+
+    void toast(String s) {
+        Toast.makeText(this, s, Toast.LENGTH_SHORT).show();
+    }
+
+    void copy(String s) {
+        try {
+            ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            cm.setPrimaryClip(ClipData.newPlainText("abolix", s));
+            toast("کپی شد: " + s);
+        } catch (Exception e) {
+            toast("کپی نشد");
+        }
+    }
+
+    void openSettings(String action) {
+        try {
+            startActivity(new Intent(action));
+        } catch (Exception e) {
+            toast("این گوشی این صفحه را ندارد");
+        }
+    }
+
+    static String actionFor(String t) {
+        if (t.contains("Developer") || t.contains("توسعه")) return Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS;
+        if (t.contains("مزاحم نشوید") || t.contains("DND")) return Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS;
+        if (t.contains("صرفه‌جویی باتری")) return Settings.ACTION_BATTERY_SAVER_SETTINGS;
+        if (t.contains("حالت پرواز")) return Settings.ACTION_AIRPLANE_MODE_SETTINGS;
+        if (t.contains("بلوتوث")) return Settings.ACTION_BLUETOOTH_SETTINGS;
+        if (t.contains("NFC")) return Settings.ACTION_NFC_SETTINGS;
+        if (t.contains("GPS") || t.contains("Location")) return Settings.ACTION_LOCATION_SOURCE_SETTINGS;
+        if (t.contains("DNS") || t.contains("VPN") || t.contains("WiFi") || t.contains("APN")
+                || t.contains("پروکسی") || t.contains("شبکه")) return Settings.ACTION_WIRELESS_SETTINGS;
+        if (t.contains("Auto-start") || t.contains("حذف یا غیرفعال") || t.contains("RAM Plus"))
+            return Settings.ACTION_APPLICATION_SETTINGS;
+        if (t.contains("کش") || t.contains("فایل") || t.contains("حافظه")) return Settings.ACTION_INTERNAL_STORAGE_SETTINGS;
+        if (t.contains("نرخ نوسازی") || t.contains("نور صفحه") || t.contains("Always-On"))
+            return Settings.ACTION_DISPLAY_SETTINGS;
+        return null;
+    }
+
+    // ------------------------------------------------------------ navigation
+    void show(int which) {
+        final View next = which == 0 ? menuV : (which == 1 ? boostV : dnsV);
+        View old = content.getChildCount() > 0 ? content.getChildAt(0) : null;
+        cur = which;
+        if (old != null && old != next) {
+            old.animate().alpha(0f).setDuration(150).withEndAction(() -> {
+                content.removeAllViews();
+                attach(next);
+            }).start();
+        } else {
+            content.removeAllViews();
+            attach(next);
+        }
+    }
+
+    void attach(View v) {
+        v.setAlpha(0f);
+        v.setTranslationY(dp(20));
+        content.addView(v, new FrameLayout.LayoutParams(-1, -1));
+        v.animate().alpha(1f).translationY(0f).setStartDelay(0).setDuration(300).start();
+        if (v == menuV) {
+            for (int i = 0; i < menuList.getChildCount(); i++) Ui.fadeIn(menuList.getChildAt(i), 80 + i * 110L);
+        }
+    }
+
+    // ------------------------------------------------------------ menu
+    LinearLayout menuItem(String icon, String title, String sub, int c1, int c2, int fg, final Runnable go) {
+        LinearLayout l = new LinearLayout(this);
+        l.setOrientation(LinearLayout.HORIZONTAL);
+        l.setGravity(Gravity.CENTER_VERTICAL);
+        l.setBackground(Ui.grad(c1, c2, 24));
+        l.setPadding(dp(18), dp(22), dp(18), dp(22));
+        TextView ic = tv(icon, 38, fg, true);
+        ic.setPadding(0, 0, dp(14), 0);
+        LinearLayout col = vbox();
+        col.addView(tv(title, 21, fg, true));
+        col.addView(tv(sub, 12, fg, false));
+        l.addView(ic);
+        l.addView(col, new LinearLayout.LayoutParams(0, -2, 1f));
+        l.setOnClickListener(v -> go.run());
+        Ui.press(l);
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1, -2);
+        p.topMargin = dp(16);
+        l.setLayoutParams(p);
+        return l;
+    }
+
+    void buildMenu() {
         ScrollView sv = new ScrollView(this);
-        sv.setBackgroundColor(BG);
-        sv.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(dp(14), dp(34), dp(14), dp(24));
+        sv.setVerticalScrollBarEnabled(false);
+        menuList = vbox();
+        menuList.setPadding(dp(20), dp(52), dp(20), dp(28));
+        sv.addView(menuList);
+
+        TextView t1 = tv("⚡", 46, AC, true);
+        t1.setGravity(Gravity.CENTER);
+        TextView t2 = tv("GAME BOOSTER", 24, TX, true);
+        t2.setGravity(Gravity.CENTER);
+        t2.setLetterSpacing(0.14f);
+        TextView t3 = tv("ABOLIX", 38, AC, true);
+        t3.setGravity(Gravity.CENTER);
+        t3.setLetterSpacing(0.2f);
+        t3.getPaint().setShader(new LinearGradient(0, 0, dp(320), 0, AC, AC2, Shader.TileMode.CLAMP));
+        TextView t4 = tv("گیم بوستر ابولیکس", 13, MUT, false);
+        t4.setGravity(Gravity.CENTER);
+        menuList.addView(t1);
+        menuList.addView(t2);
+        menuList.addView(t3);
+        menuList.addView(t4);
+
+        menuList.addView(menuItem("🚀", "۱ · بوستینگ", "آزادسازی RAM، نرخ نوسازی، دما، پینگ و FPS", AC, AC2, DARK, () -> show(1)));
+        menuList.addView(menuItem("📡", "۲ · اسکنر DNS", "اسکن DNS ایرانی و خارجی و بهترین ترکیب‌ها", AC2, PINK, 0xFFFFFFFF, () -> show(2)));
+
+        long[] r = Booster.ram(this);
+        String info = "RAM " + (r[1] / MB) + " MB · " + Runtime.getRuntime().availableProcessors() + " هسته · "
+                + Math.round(getWindowManager().getDefaultDisplay().getRefreshRate()) + " Hz";
+        TextView t5 = tv(info, 12, MUT, false);
+        t5.setGravity(Gravity.CENTER);
+        t5.setPadding(0, dp(26), 0, 0);
+        menuList.addView(t5);
+        menuV = sv;
+    }
+
+    // ------------------------------------------------------------ boost screen
+    void buildBoost() {
+        ScrollView sv = new ScrollView(this);
+        sv.setVerticalScrollBarEnabled(false);
+        LinearLayout root = vbox();
+        root.setPadding(dp(14), dp(30), dp(14), dp(28));
         sv.addView(root);
+        root.addView(topBar("🚀 بوستینگ"));
 
-        root.addView(tv("⚡ GAME BOOSTER ABOLIX", 19, AC, true));
-        TextView sub = tv("گیم بوستر ابولیکس · +۱۰۰ روش افزایش FPS و کاهش پینگ", 12, MUT, false);
-        sub.setPadding(0, dp(2), 0, dp(12));
-        root.addView(sub);
+        FrameLayout fr = new FrameLayout(this);
+        Reactor rc = new Reactor(this);
+        rc.speed = 0.6f;
+        fr.addView(rc, new FrameLayout.LayoutParams(dp(230), dp(230)));
+        TextView bt = tv("BOOST", 30, TX, true);
+        bt.setGravity(Gravity.CENTER);
+        bt.setLetterSpacing(0.15f);
+        fr.addView(bt, new FrameLayout.LayoutParams(dp(230), dp(230)));
+        fr.setOnClickListener(v -> startBoost());
+        Ui.press(fr);
+        pulse(bt);
+        LinearLayout.LayoutParams fp = new LinearLayout.LayoutParams(dp(230), dp(230));
+        fp.gravity = Gravity.CENTER_HORIZONTAL;
+        fp.topMargin = dp(6);
+        root.addView(fr, fp);
 
-        // BOOST button
-        Button boost = new Button(this);
-        boost.setText("BOOST");
-        boost.setTextSize(22);
-        boost.setTextColor(0xFF04121A);
-        boost.setTypeface(null, Typeface.BOLD);
-        GradientDrawable gd = new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, new int[]{AC, AC2});
-        gd.setCornerRadius(dp(16));
-        boost.setBackground(gd);
-        boost.setOnClickListener(v -> startBoost());
-        LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(64));
-        bp.bottomMargin = dp(12);
-        root.addView(boost, bp);
-
-        // game + mode
-        LinearLayout gc = card();
-        tvGame = tv("", 13, TX, false);
-        updateGameLabel();
-        Button pick = btn("انتخاب بازی", CHIP, TX);
-        pick.setOnClickListener(v -> pickGame());
-        tvMode = tv("حالت عادی", 13, MUT, true);
-        btnExit = btn("خروج از بوست", BAD, Color.WHITE);
+        tvMode = tv("آماده‌ی بوست · دکمه را لمس کن", 14, MUT, true);
+        tvMode.setGravity(Gravity.CENTER);
+        root.addView(tvMode);
+        btnExit = btn("خروج از بوستینگ", BAD, 0xFFFFFFFF);
         btnExit.setVisibility(View.GONE);
         btnExit.setOnClickListener(v -> exitBoost());
-        gc.addView(tvGame);
-        gc.addView(row(pick, btnExit));
-        gc.addView(tvMode);
-        root.addView(gc);
+        LinearLayout.LayoutParams ep = new LinearLayout.LayoutParams(-1, -2);
+        ep.topMargin = dp(8);
+        ep.bottomMargin = dp(8);
+        root.addView(btnExit, ep);
 
-        // stats
+        // live stats
         LinearLayout sc = card();
-        tvFps = tv("--", 26, AC, true);
+        LinearLayout.LayoutParams scp = (LinearLayout.LayoutParams) sc.getLayoutParams();
+        scp.topMargin = dp(12);
+        tvFps = tv("--", 28, AC, true);
         tvFpsSub = tv("میانگین -- · کمینه --", 10, MUT, false);
-        tvPing = tv("--", 26, AC2, true);
+        tvPing = tv("--", 28, AC2, true);
         tvPingSub = tv("جیتر --", 10, MUT, false);
-        tvRam = tv("--", 26, 0xFFFFB84D, true);
+        tvRam = tv("--", 28, WARN, true);
         tvRamSub = tv("MB آزاد", 10, MUT, false);
-        sc.addView(row(box(tvFps, "FPS", tvFpsSub), box(tvPing, "PING ms", tvPingSub), box(tvRam, "RAM MB", tvRamSub)));
+        tvTemp = tv("--", 28, AC, true);
+        tvTempSub = tv("باتری", 10, MUT, false);
+        sc.addView(row(box(tvFps, "FPS", tvFpsSub), box(tvPing, "PING ms", tvPingSub)));
+        sc.addView(row(box(tvRam, "RAM MB", tvRamSub), box(tvTemp, "دما °C", tvTempSub)));
         btnFps = btn("تست FPS", CHIP, TX);
         btnFps.setOnClickListener(v -> {
             if (fpsRun) stopFps();
             else startFps();
         });
-        Button bp2 = btn("تست پینگ", CHIP, TX);
-        bp2.setOnClickListener(v -> runPingOnce());
+        Button bp = btn("تست پینگ", CHIP, TX);
+        bp.setOnClickListener(v -> runPingOnce());
         Button br = btn("پاک‌سازی رم", CHIP, TX);
         br.setOnClickListener(v -> clearRamOnly());
-        sc.addView(row(btnFps, bp2, br));
+        sc.addView(row(btnFps, bp, br));
         root.addView(sc);
 
-        // quick settings
-        LinearLayout qc = card();
-        TextView qt = tv("میان‌بر تنظیمات سیستم", 14, TX, true);
-        qt.setPadding(dp(4), 0, 0, dp(6));
-        qc.addView(qt);
-        qc.addView(row(qb("WiFi", Settings.ACTION_WIFI_SETTINGS), qb("شبکه و DNS خصوصی", Settings.ACTION_WIRELESS_SETTINGS)));
-        qc.addView(row(qb("گزینه‌های توسعه‌دهنده", Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS), qb("صرفه‌جویی باتری", Settings.ACTION_BATTERY_SAVER_SETTINGS)));
-        qc.addView(row(qb("مزاحم نشوید", Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS), qb("حالت پرواز", Settings.ACTION_AIRPLANE_MODE_SETTINGS)));
-        root.addView(qc);
+        // game
+        LinearLayout gc = card();
+        tvGame = tv("", 13, TX, true);
+        updateGameLabel();
+        Button pick = btn("انتخاب بازی", CHIP, AC);
+        pick.setOnClickListener(v -> pickGame());
+        gc.addView(tvGame);
+        gc.addView(pick);
+        root.addView(gc);
 
-        // progress
+        // power unlock
         LinearLayout pc = card();
-        tvProg = tv("پیشرفت چک‌لیست: 0%", 13, TX, true);
-        pb = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
-        pb.setMax(100);
-        pb.setProgressTintList(ColorStateList.valueOf(AC));
-        pc.addView(tvProg);
-        pc.addView(pb);
+        pc.addView(tv("🔓 قدرت بیشتر (اختیاری)", 14, TX, true));
+        tvPower = tv("", 12, MUT, false);
+        tvPower.setPadding(0, dp(4), 0, dp(6));
+        pc.addView(tvPower);
+        Button cp = btn("کپی دستور ADB", CHIP, AC);
+        cp.setOnClickListener(v -> copy("adb shell pm grant " + getPackageName() + " android.permission.WRITE_SECURE_SETTINGS"));
+        pc.addView(cp);
         root.addView(pc);
 
-        // tabs + list
+        // guide (all manual items live inside boosting mode)
+        guideCard = card();
+        guideCard.setVisibility(View.GONE);
+        guideCard.addView(tv("🧭 راهنمای بوستینگ · موارد دستی", 15, TX, true));
         HorizontalScrollView hs = new HorizontalScrollView(this);
         hs.setHorizontalScrollBarEnabled(false);
-        tabsBox = new LinearLayout(this);
-        tabsBox.setOrientation(LinearLayout.HORIZONTAL);
-        hs.addView(tabsBox);
-        root.addView(hs);
-        listBox = card();
-        root.addView(listBox);
-        renderTabs();
-        renderList();
+        guideTabs = new LinearLayout(this);
+        guideTabs.setOrientation(LinearLayout.HORIZONTAL);
+        hs.addView(guideTabs);
+        guideCard.addView(hs);
+        guideList = vbox();
+        guideCard.addView(guideList);
+        root.addView(guideCard);
+        renderGuideTabs();
+        renderGuide();
 
-        Button reset = btn("ریست چک‌لیست", CHIP, TX);
-        reset.setOnClickListener(v -> {
-            SharedPreferences.Editor e = prefs.edit();
-            for (String k : new ArrayList<>(prefs.getAll().keySet())) {
-                if (k.startsWith("d")) e.remove(k);
-            }
-            e.apply();
-            renderList();
-        });
-        root.addView(reset);
-
-        TextView note = tv("توجه: اندروید به برنامه‌ها اجازه‌ی دست‌بردن در CPU و تنظیمات سیستم را نمی‌دهد. "
-                + "BOOST برنامه‌های پس‌زمینه را می‌بندد، RAM و پینگ و FPS را واقعی اندازه می‌گیرد، "
-                + "صفحه را روشن نگه می‌دارد و بالاترین نرخ نوسازی را درخواست می‌کند. "
-                + "FPS نمایش‌داده‌شده نرخ رندر همین دستگاه است، نه FPS بازی دیگر.", 11, MUT, false);
-        note.setPadding(dp(4), dp(12), dp(4), 0);
+        TextView note = tv("اندروید به اپ‌ها اجازه‌ی دست‌بردن در CPU و تنظیمات سیستم را نمی‌دهد. BOOST کارهای ممکن را واقعی انجام می‌دهد "
+                + "و FPS نمایش‌داده‌شده نرخ رندر همین دستگاه است، نه FPS بازی دیگر.", 11, MUT, false);
+        note.setPadding(dp(4), dp(6), dp(4), 0);
         root.addView(note);
-
-        setContentView(sv);
+        boostV = sv;
     }
 
-    Button qb(String label, final String action) {
-        Button b = btn(label, CHIP, TX);
-        b.setOnClickListener(v -> {
-            try {
-                startActivity(new Intent(action));
-            } catch (Exception e) {
-                Toast.makeText(this, "این گوشی این صفحه را ندارد", Toast.LENGTH_SHORT).show();
-            }
-        });
-        return b;
+    void updatePowerStatus() {
+        if (tvPower == null) return;
+        boolean ok = Booster.hasSecure(this);
+        tvPower.setText(ok ? "✓ فعال است: BOOST انیمیشن‌های سیستم را کم و حالت باتری را خاموش می‌کند."
+                : "غیرفعال. یک‌بار دستور ADB را از کامپیوتر (یا Wireless debugging) اجرا کن تا BOOST بتواند انیمیشن‌ها را کم و حالت صرفه‌جویی باتری را خاموش کند.");
+        tvPower.setTextColor(ok ? AC : MUT);
     }
 
-    void renderTabs() {
-        tabsBox.removeAllViews();
-        for (final String[] c : CATS) {
-            boolean on = c[0].equals(cat);
-            Button b = btn(c[1], on ? AC : CHIP, on ? 0xFF04121A : MUT);
-            b.setOnClickListener(v -> {
-                cat = c[0];
-                renderTabs();
-                renderList();
-            });
-            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            p.setMargins(dp(3), 0, dp(3), dp(8));
-            tabsBox.addView(b, p);
+    void updateMode() {
+        tvMode.setText(boostMode ? "🚀 بوستینگ مود فعال" : "آماده‌ی بوست · دکمه را لمس کن");
+        tvMode.setTextColor(boostMode ? AC : MUT);
+        btnExit.setVisibility(boostMode ? View.VISIBLE : View.GONE);
+        if (boostMode) {
+            guideCard.setVisibility(View.VISIBLE);
+            Ui.fadeIn(guideCard, 100);
+        } else {
+            guideCard.setVisibility(View.GONE);
         }
     }
 
-    void styleCb(CheckBox cb, boolean on) {
-        cb.setTextColor(on ? MUT : TX);
-        if (on) cb.setPaintFlags(cb.getPaintFlags() | Paint.STRIKE_THRU_TEXT_FLAG);
-        else cb.setPaintFlags(cb.getPaintFlags() & ~Paint.STRIKE_THRU_TEXT_FLAG);
+    void renderGuideTabs() {
+        guideTabs.removeAllViews();
+        for (final String[] c : CATS) {
+            boolean on = c[0].equals(gcat);
+            Button b = btn(c[1], on ? AC : CHIP, on ? DARK : MUT);
+            b.setOnClickListener(v -> {
+                gcat = c[0];
+                renderGuideTabs();
+                renderGuide();
+            });
+            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-2, -2);
+            p.setMargins(dp(3), dp(6), dp(3), dp(6));
+            guideTabs.addView(b, p);
+        }
     }
 
-    void renderList() {
-        listBox.removeAllViews();
+    void renderGuide() {
+        guideList.removeAllViews();
         for (int i = 0; i < tips.length(); i++) {
             try {
                 JSONArray t = tips.getJSONArray(i);
-                if (!t.getString(0).equals(cat)) continue;
-                final int idx = i;
-                final CheckBox cb = new CheckBox(this);
-                cb.setText(t.getString(1));
-                cb.setTextSize(14);
-                cb.setLineSpacing(0, 1.3f);
-                cb.setPadding(dp(6), dp(8), dp(6), dp(8));
-                cb.setButtonTintList(ColorStateList.valueOf(AC));
-                if (tf != null) cb.setTypeface(tf);
-                boolean on = prefs.getBoolean("d" + idx, false);
-                cb.setChecked(on);
-                styleCb(cb, on);
-                cb.setOnCheckedChangeListener((v, checked) -> {
-                    prefs.edit().putBoolean("d" + idx, checked).apply();
-                    styleCb(cb, checked);
-                    updateProg();
-                });
-                listBox.addView(cb);
+                if (!t.getString(0).equals(gcat)) continue;
+                String text = t.getString(1);
+                LinearLayout rw = new LinearLayout(this);
+                rw.setOrientation(LinearLayout.HORIZONTAL);
+                rw.setGravity(Gravity.CENTER_VERTICAL);
+                rw.setPadding(0, dp(8), 0, dp(8));
+                TextView tx = tv("• " + text, 14, TX, false);
+                tx.setLineSpacing(0, 1.25f);
+                rw.addView(tx, new LinearLayout.LayoutParams(0, -2, 1f));
+                final String act = actionFor(text);
+                if (act != null) {
+                    Button g = btn("باز کردن", CHIP, AC);
+                    g.setOnClickListener(v -> openSettings(act));
+                    LinearLayout.LayoutParams gp = new LinearLayout.LayoutParams(-2, -2);
+                    gp.setMargins(dp(8), 0, 0, 0);
+                    rw.addView(g, gp);
+                }
+                guideList.addView(rw);
             } catch (Exception e) {
                 // skip bad entry
             }
         }
-        updateProg();
     }
 
-    void updateProg() {
-        int n = 0;
-        for (String k : prefs.getAll().keySet()) {
-            if (k.startsWith("d") && prefs.getBoolean(k, false)) n++;
-        }
-        int total = Math.max(1, tips.length());
-        int p = n * 100 / total;
-        tvProg.setText("پیشرفت چک‌لیست: " + p + "% (" + n + "/" + tips.length() + ")");
-        pb.setProgress(p);
-    }
-
-    // ---------------------------------------------------------------- game picker
+    // ------------------------------------------------------------ game picker
     void updateGameLabel() {
         String pkg = prefs.getString("game", null);
         String name = "—";
@@ -401,7 +559,7 @@ public class MainActivity extends Activity {
                 name = pkg;
             }
         }
-        tvGame.setText("بازی انتخاب‌شده: " + name);
+        tvGame.setText("🎮 بازی انتخاب‌شده: " + name);
     }
 
     void pickGame() {
@@ -427,7 +585,18 @@ public class MainActivity extends Activity {
                 .show();
     }
 
-    // ---------------------------------------------------------------- FPS
+    // ------------------------------------------------------------ stats / FPS / ping / RAM
+    void refreshStats() {
+        long[] r = Booster.ram(this);
+        tvRam.setText(String.valueOf(r[0] / MB));
+        tvRamSub.setText("آزاد از " + (r[1] / MB));
+        float t = Booster.batteryTemp(this);
+        tvTemp.setText(t > 0 ? String.format(Locale.US, "%.1f", t) : "--");
+        tvTemp.setTextColor(t >= 42 ? BAD : (t >= 38 ? WARN : AC));
+        String th = Booster.thermal(this);
+        tvTempSub.setText(th.isEmpty() ? "باتری" : th);
+    }
+
     final Choreographer.FrameCallback fcb = new Choreographer.FrameCallback() {
         @Override
         public void doFrame(long ns) {
@@ -470,55 +639,6 @@ public class MainActivity extends Activity {
         btnFps.setText("تست FPS");
     }
 
-    // ---------------------------------------------------------------- ping
-    int tcpPing(String host, int port) {
-        Socket s = new Socket();
-        long t = System.nanoTime();
-        try {
-            s.connect(new InetSocketAddress(host, port), 2000);
-            return (int) ((System.nanoTime() - t) / 1000000L);
-        } catch (Exception e) {
-            return -1;
-        } finally {
-            try {
-                s.close();
-            } catch (Exception e) {
-                // ignore
-            }
-        }
-    }
-
-    int pingOne() {
-        int v = tcpPing("1.1.1.1", 443);
-        if (v < 0) v = tcpPing("8.8.8.8", 443);
-        return v;
-    }
-
-    void sl(long ms) {
-        try {
-            Thread.sleep(ms);
-        } catch (InterruptedException e) {
-            // ignore
-        }
-    }
-
-    int[] pingTest(int n) {
-        pingOne(); // warm-up
-        int sum = 0, cnt = 0, mn = Integer.MAX_VALUE, mx = 0;
-        for (int i = 0; i < n; i++) {
-            int v = pingOne();
-            if (v >= 0) {
-                sum += v;
-                cnt++;
-                mn = Math.min(mn, v);
-                mx = Math.max(mx, v);
-            }
-            sl(80);
-        }
-        if (cnt == 0) return null;
-        return new int[]{sum / cnt, mn, mx - mn};
-    }
-
     void showPing(int[] r) {
         if (r == null) {
             tvPing.setText("×");
@@ -532,61 +652,29 @@ public class MainActivity extends Activity {
     void runPingOnce() {
         tvPing.setText("...");
         new Thread(() -> {
-            final int[] r = pingTest(5);
+            final int[] r = Booster.pingTest(5);
             runOnUiThread(() -> showPing(r));
         }).start();
     }
 
-    // ---------------------------------------------------------------- RAM
-    long[] ram() {
-        ActivityManager am = (ActivityManager) getSystemService(Context.ACTIVITY_SERVICE);
-        ActivityManager.MemoryInfo mi = new ActivityManager.MemoryInfo();
-        am.getMemoryInfo(mi);
-        return new long[]{mi.availMem, mi.totalMem};
-    }
-
-    void refreshRam() {
-        long[] r = ram();
-        tvRam.setText(String.valueOf(r[0] / MB));
-        tvRamSub.setText("آزاد از " + (r[1] / MB));
-    }
-
-    int killBg() {
-        ActivityManager am = (ActivityManager) getSystemService(Context.ACTIVITY_SERVICE);
-        PackageManager pm = getPackageManager();
-        String game = prefs.getString("game", "");
-        int n = 0;
-        for (ApplicationInfo ai : pm.getInstalledApplications(0)) {
-            if ((ai.flags & ApplicationInfo.FLAG_SYSTEM) != 0) continue;
-            if (ai.packageName.equals(getPackageName()) || ai.packageName.equals(game)) continue;
-            try {
-                am.killBackgroundProcesses(ai.packageName);
-                n++;
-            } catch (Exception e) {
-                // ignore
-            }
-        }
-        return n;
-    }
-
     void clearRamOnly() {
-        Toast.makeText(this, "در حال پاک‌سازی...", Toast.LENGTH_SHORT).show();
+        toast("در حال پاک‌سازی...");
         new Thread(() -> {
-            long before = ram()[0];
-            int k = killBg();
-            sl(900);
-            long after = ram()[0];
+            long before = Booster.ram(this)[0];
+            int k = Booster.killBg(this, prefs.getString("game", ""));
+            sl(600);
+            long after = Booster.ram(this)[0];
             long diff = (after - before) / MB;
             final String msg = "درخواست بستن " + k + " برنامه · RAM آزاد: " + (after / MB) + " MB ("
                     + (diff >= 0 ? "+" : "") + diff + ")";
             runOnUiThread(() -> {
-                refreshRam();
+                refreshStats();
                 Toast.makeText(this, msg, Toast.LENGTH_LONG).show();
             });
         }).start();
     }
 
-    // ---------------------------------------------------------------- boost
+    // ------------------------------------------------------------ boost sequence
     void applyHighRefresh() {
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         try {
@@ -604,12 +692,6 @@ public class MainActivity extends Activity {
         }
     }
 
-    void updateMode() {
-        tvMode.setText(boostMode ? "🚀 بوستینگ مود فعال" : "حالت عادی");
-        tvMode.setTextColor(boostMode ? AC : MUT);
-        btnExit.setVisibility(boostMode ? View.VISIBLE : View.GONE);
-    }
-
     void exitBoost() {
         boostMode = false;
         stopFps();
@@ -617,49 +699,8 @@ public class MainActivity extends Activity {
         WindowManager.LayoutParams lp = getWindow().getAttributes();
         lp.preferredRefreshRate = 0f;
         getWindow().setAttributes(lp);
+        Booster.restorePower(this, prefs);
         updateMode();
-    }
-
-    class Reactor extends View {
-        final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
-        final RectF r = new RectF();
-        boolean fin = false;
-
-        Reactor(Context c) {
-            super(c);
-            p.setStyle(Paint.Style.STROKE);
-            p.setStrokeCap(Paint.Cap.ROUND);
-        }
-
-        @Override
-        protected void onDraw(Canvas c) {
-            float w = getWidth();
-            long t = SystemClock.uptimeMillis();
-            p.setStrokeWidth(dp(4));
-            if (fin) {
-                p.setColor(AC);
-                for (int i = 0; i < 3; i++) {
-                    float in = dp(4) + i * dp(18);
-                    r.set(in, in, w - in, w - in);
-                    c.drawArc(r, 0, 360, false, p);
-                }
-                return;
-            }
-            float a1 = (t * 0.35f) % 360f;
-            float a2 = 360f - ((t * 0.22f) % 360f);
-            float a3 = (t * 0.6f) % 360f;
-            p.setColor(AC);
-            r.set(dp(4), dp(4), w - dp(4), w - dp(4));
-            c.drawArc(r, a1, 110, false, p);
-            c.drawArc(r, a1 + 180f, 110, false, p);
-            p.setColor(AC2);
-            r.set(dp(22), dp(22), w - dp(22), w - dp(22));
-            c.drawArc(r, a2, 200, false, p);
-            p.setColor(Color.WHITE);
-            r.set(dp(40), dp(40), w - dp(40), w - dp(40));
-            c.drawArc(r, a3, 70, false, p);
-            postInvalidateOnAnimation();
-        }
     }
 
     void rowRun(final TextView r) {
@@ -691,18 +732,18 @@ public class MainActivity extends Activity {
 
         FrameLayout fr = new FrameLayout(this);
         final Reactor rc = new Reactor(this);
-        fr.addView(rc, new FrameLayout.LayoutParams(dp(200), dp(200)));
+        fr.addView(rc, new FrameLayout.LayoutParams(dp(220), dp(220)));
         final TextView pct = tv("0%", 32, TX, true);
         pct.setGravity(Gravity.CENTER);
-        fr.addView(pct, new FrameLayout.LayoutParams(dp(200), dp(200)));
-        l.addView(fr, new LinearLayout.LayoutParams(dp(200), dp(200)));
+        fr.addView(pct, new FrameLayout.LayoutParams(dp(220), dp(220)));
+        l.addView(fr, new LinearLayout.LayoutParams(dp(220), dp(220)));
 
-        final String[] names = {"بستن برنامه‌های پس‌زمینه", "اندازه‌گیری RAM آزاد",
-                "نرخ نوسازی بالا + صفحه روشن", "اندازه‌گیری پینگ", "اندازه‌گیری FPS"};
+        final String[] names = {"بستن برنامه‌های پس‌زمینه (۳ مرحله)", "اندازه‌گیری RAM آزاد",
+                "قدرت سیستم (انیمیشن و باتری)", "نرخ نوسازی بالا + صفحه روشن",
+                "بررسی دما و گرمای CPU", "اندازه‌گیری پینگ", "اندازه‌گیری FPS"};
         final TextView[] rows = new TextView[names.length];
-        final LinearLayout sb = new LinearLayout(this);
-        sb.setOrientation(LinearLayout.VERTICAL);
-        sb.setPadding(0, dp(24), 0, 0);
+        final LinearLayout sb = vbox();
+        sb.setPadding(0, dp(22), 0, 0);
         for (int i = 0; i < names.length; i++) {
             rows[i] = tv(names[i] + "  ···", 14, 0xFF4A5578, false);
             rows[i].setPadding(0, dp(6), 0, dp(6));
@@ -718,7 +759,7 @@ public class MainActivity extends Activity {
         fm.setPadding(0, dp(8), 0, dp(16));
         fm.setVisibility(View.GONE);
         final String gamePkg = prefs.getString("game", null);
-        final Button fb = btn(gamePkg != null ? "ورود به بازی" : "بستن", AC, 0xFF04121A);
+        final Button fb = btn(gamePkg != null ? "ورود به بازی" : "ادامه", AC, DARK);
         fb.setVisibility(View.GONE);
         fb.setOnClickListener(v -> {
             d.dismiss();
@@ -727,65 +768,250 @@ public class MainActivity extends Activity {
                 if (li != null) startActivity(li);
             }
         });
-        LinearLayout.LayoutParams fp = new LinearLayout.LayoutParams(dp(200), ViewGroup.LayoutParams.WRAP_CONTENT);
-        fp.topMargin = dp(8);
         l.addView(ft);
         l.addView(fm);
-        l.addView(fb, fp);
+        l.addView(fb, new LinearLayout.LayoutParams(dp(220), -2));
 
-        d.setContentView(l, new ViewGroup.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        d.setContentView(l, new ViewGroup.LayoutParams(-1, -1));
         d.show();
 
         new Thread(() -> {
             try {
-                long before = ram()[0];
+                long before = Booster.ram(this)[0];
+                String game = prefs.getString("game", "");
+
                 rowRun(rows[0]);
-                sl(500);
-                int k = killBg();
-                sl(800);
-                rowDone(rows[0], names[0], k + " برنامه", pct, 20);
+                sl(300);
+                int k = Booster.killBg(this, game);
+                rowDone(rows[0], names[0], k + " برنامه", pct, 14);
 
                 rowRun(rows[1]);
-                sl(400);
-                long after = ram()[0];
+                sl(300);
+                long after = Booster.ram(this)[0];
                 long diff = (after - before) / MB;
-                rowDone(rows[1], names[1], (after / MB) + " MB (" + (diff >= 0 ? "+" : "") + diff + ")", pct, 40);
+                rowDone(rows[1], names[1], (after / MB) + " MB (" + (diff >= 0 ? "+" : "") + diff + ")", pct, 28);
 
                 rowRun(rows[2]);
-                runOnUiThread(this::applyHighRefresh);
-                sl(600);
-                rowDone(rows[2], names[2], Math.round(hz) + " Hz", pct, 60);
+                sl(300);
+                boolean pw = Booster.applyPower(this, prefs);
+                rowDone(rows[2], names[2], pw ? "فعال" : "نیاز به ADB (اختیاری)", pct, 43);
 
                 rowRun(rows[3]);
-                final int[] pr = pingTest(4);
-                runOnUiThread(() -> showPing(pr));
-                rowDone(rows[3], names[3], pr == null ? "قطع" : pr[0] + " ms", pct, 80);
+                runOnUiThread(this::applyHighRefresh);
+                sl(500);
+                rowDone(rows[3], names[3], Math.round(hz) + " Hz", pct, 57);
 
                 rowRun(rows[4]);
+                sl(300);
+                float tt = Booster.batteryTemp(this);
+                String th = Booster.thermal(this);
+                rowDone(rows[4], names[4], (tt > 0 ? String.format(Locale.US, "%.1f°C", tt) : "--")
+                        + (th.isEmpty() ? "" : " · " + th), pct, 71);
+
+                rowRun(rows[5]);
+                final int[] pr = Booster.pingTest(4);
+                runOnUiThread(() -> showPing(pr));
+                rowDone(rows[5], names[5], pr == null ? "قطع" : pr[0] + " ms", pct, 86);
+
+                rowRun(rows[6]);
                 runOnUiThread(this::startFps);
                 sl(1600);
-                rowDone(rows[4], names[4], curFps + " FPS", pct, 100);
+                rowDone(rows[6], names[6], curFps + " FPS", pct, 100);
                 sl(500);
             } catch (Exception e) {
                 // continue to finish screen
             }
             runOnUiThread(() -> {
                 rc.fin = true;
-                rc.invalidate();
                 pct.setText("✓");
                 sb.setVisibility(View.GONE);
                 ft.setVisibility(View.VISIBLE);
                 fm.setVisibility(View.VISIBLE);
                 fb.setVisibility(View.VISIBLE);
-                ft.setScaleX(0.6f);
-                ft.setScaleY(0.6f);
+                ft.setScaleX(0.5f);
+                ft.setScaleY(0.5f);
                 ft.animate().scaleX(1f).scaleY(1f).setDuration(500).start();
+                l.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
                 boostMode = true;
                 boosting = false;
                 updateMode();
-                refreshRam();
+                refreshStats();
             });
         }).start();
+    }
+
+    // ------------------------------------------------------------ DNS screen
+    void buildDns() {
+        ScrollView sv = new ScrollView(this);
+        sv.setVerticalScrollBarEnabled(false);
+        LinearLayout root = vbox();
+        root.setPadding(dp(14), dp(30), dp(14), dp(28));
+        sv.addView(root);
+        root.addView(topBar("📡 اسکنر DNS"));
+
+        LinearLayout c1 = card();
+        tvDnsInfo = tv("", 13, TX, true);
+        dnsBar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        dnsBar.setMax(100);
+        dnsBar.setProgressTintList(ColorStateList.valueOf(AC));
+        tvDnsProg = tv("آماده", 12, MUT, false);
+        btnScan = btn("شروع اسکن", AC, DARK);
+        btnScan.setBackground(Ui.grad(AC, AC2, 14));
+        btnScan.setOnClickListener(v -> startScan());
+        Button pir = btn("افزودن لیست ایرانی", CHIP, TX);
+        pir.setOnClickListener(v -> importClip(true));
+        Button pfo = btn("افزودن لیست خارجی", CHIP, TX);
+        pfo.setOnClickListener(v -> importClip(false));
+        c1.addView(tvDnsInfo);
+        c1.addView(dnsBar);
+        c1.addView(tvDnsProg);
+        LinearLayout.LayoutParams sp = new LinearLayout.LayoutParams(-1, -2);
+        sp.topMargin = dp(8);
+        c1.addView(btnScan, sp);
+        c1.addView(row(pir, pfo));
+        TextView hint = tv("برای لیست‌های بزرگ (۱۰۰۰ تا هم مشکلی نیست): آی‌پی‌ها را کپی کن و «افزودن لیست» را بزن، یا خطوط "
+                + "ir,IP,name را به app/src/main/assets/dns_list.txt اضافه کن.", 11, MUT, false);
+        hint.setPadding(dp(4), dp(6), dp(4), 0);
+        c1.addView(hint);
+        root.addView(c1);
+
+        dnsOut = vbox();
+        root.addView(dnsOut);
+
+        LinearLayout hc = card();
+        hc.addView(tv("اعمال DNS", 14, TX, true));
+        TextView how = tv("WiFi ← نگه‌داشتن روی شبکه ← تغییر شبکه ← تنظیمات IP روی Static ← DNS 1 و DNS 2 را وارد کن.", 12, MUT, false);
+        how.setPadding(0, dp(4), 0, dp(6));
+        hc.addView(how);
+        Button wf = btn("باز کردن تنظیمات WiFi", CHIP, AC);
+        wf.setOnClickListener(v -> openSettings(Settings.ACTION_WIFI_SETTINGS));
+        hc.addView(wf);
+        root.addView(hc);
+
+        dnsV = sv;
+        refreshDnsInfo();
+    }
+
+    void refreshDnsInfo() {
+        List<DnsScanner.Srv> l = DnsScanner.load(this);
+        int ir = 0;
+        for (DnsScanner.Srv s : l) {
+            if (s.ir) ir++;
+        }
+        tvDnsInfo.setText("سرورها: " + l.size() + " (ایرانی " + ir + " · خارجی " + (l.size() - ir) + ")");
+    }
+
+    void importClip(boolean ir) {
+        try {
+            ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            ClipData cd = cm.getPrimaryClip();
+            String text = "";
+            if (cd != null && cd.getItemCount() > 0 && cd.getItemAt(0).getText() != null) {
+                text = cd.getItemAt(0).getText().toString();
+            }
+            int n = DnsScanner.importText(this, text, ir);
+            toast(n + " سرور جدید اضافه شد");
+            refreshDnsInfo();
+        } catch (Exception e) {
+            toast("خواندن کلیپ‌بورد ممکن نشد");
+        }
+    }
+
+    void startScan() {
+        if (scanning) return;
+        scanning = true;
+        btnScan.setEnabled(false);
+        btnScan.setText("در حال اسکن...");
+        dnsOut.removeAllViews();
+        dnsBar.setProgress(0);
+        final List<DnsScanner.Srv> list = DnsScanner.load(this);
+        DnsScanner.scan(list, new DnsScanner.Cb() {
+            @Override
+            public void onProgress(int done, int total) {
+                dnsBar.setProgress(done * 100 / total);
+                tvDnsProg.setText(done + " / " + total);
+            }
+
+            @Override
+            public void onDone(List<DnsScanner.Srv> ok) {
+                scanning = false;
+                btnScan.setEnabled(true);
+                btnScan.setText("اسکن دوباره");
+                dnsBar.setProgress(100);
+                tvDnsProg.setText(ok.size() + " سرور پاسخ داد از " + list.size());
+                renderDns(ok);
+            }
+        });
+    }
+
+    View pairRow(final DnsScanner.Srv a, final DnsScanner.Srv b) {
+        LinearLayout rw = new LinearLayout(this);
+        rw.setOrientation(LinearLayout.HORIZONTAL);
+        rw.setGravity(Gravity.CENTER_VERTICAL);
+        rw.setPadding(0, dp(6), 0, dp(6));
+        TextView t = tv(a.ip + "  +  " + b.ip + "\n" + a.name + " / " + b.name + " · میانگین " + ((a.ms + b.ms) / 2) + " ms", 12, TX, false);
+        rw.addView(t, new LinearLayout.LayoutParams(0, -2, 1f));
+        Button b1 = btn("DNS 1", CHIP, AC);
+        b1.setOnClickListener(v -> copy(a.ip));
+        Button b2 = btn("DNS 2", CHIP, AC);
+        b2.setOnClickListener(v -> copy(b.ip));
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-2, -2);
+        p.setMargins(dp(4), 0, 0, 0);
+        rw.addView(b1, p);
+        rw.addView(b2, p);
+        return rw;
+    }
+
+    TextView secTitle(String s, int color) {
+        TextView t = tv(s, 13, color, true);
+        t.setPadding(0, dp(10), 0, dp(2));
+        return t;
+    }
+
+    void renderDns(List<DnsScanner.Srv> ok) {
+        dnsOut.removeAllViews();
+        if (ok.isEmpty()) {
+            TextView t = tv("هیچ سروری پاسخ نداد. اتصال اینترنت را بررسی کن و دوباره اسکن کن.", 13, WARN, false);
+            t.setPadding(dp(4), dp(8), dp(4), dp(8));
+            dnsOut.addView(t);
+            return;
+        }
+        List<DnsScanner.Srv> ir = new ArrayList<>(), fo = new ArrayList<>();
+        for (DnsScanner.Srv s : ok) {
+            if (s.ir) ir.add(s);
+            else fo.add(s);
+        }
+        LinearLayout pc = card();
+        pc.addView(tv("🏆 بهترین ترکیب‌ها", 15, TX, true));
+        int[][] pp = {{0, 1}, {0, 2}, {1, 2}, {0, 3}, {2, 3}};
+        if (ir.size() > 1) {
+            pc.addView(secTitle("ایران + ایران", AC));
+            for (int[] x : pp) {
+                if (x[1] < ir.size()) pc.addView(pairRow(ir.get(x[0]), ir.get(x[1])));
+            }
+        }
+        if (!ir.isEmpty() && !fo.isEmpty()) {
+            pc.addView(secTitle("ایران + خارجی", AC2));
+            pc.addView(pairRow(ir.get(0), fo.get(0)));
+            if (ir.size() > 1 && fo.size() > 1) pc.addView(pairRow(ir.get(1), fo.get(1)));
+        }
+        if (fo.size() > 1) {
+            pc.addView(secTitle("خارجی + خارجی", PINK));
+            pc.addView(pairRow(fo.get(0), fo.get(1)));
+        }
+        dnsOut.addView(pc);
+        Ui.fadeIn(pc, 0);
+
+        LinearLayout lc = card();
+        lc.addView(tv("⚡ سریع‌ترین‌ها (لمس = کپی)", 15, TX, true));
+        for (int i = 0; i < Math.min(15, ok.size()); i++) {
+            final DnsScanner.Srv s = ok.get(i);
+            TextView t = tv((i + 1) + ". " + s.ms + " ms · " + s.name + " · " + s.ip + (s.ir ? " · ایران" : " · خارجی"), 13, TX, false);
+            t.setPadding(dp(4), dp(8), dp(4), dp(8));
+            t.setOnClickListener(v -> copy(s.ip));
+            lc.addView(t);
+        }
+        dnsOut.addView(lc);
+        Ui.fadeIn(lc, 150);
     }
 }
